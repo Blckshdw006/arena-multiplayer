@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Arena Multiplayer</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, sans-serif; user-select: none; -webkit-user-select: none; touch-action: none; }
+  canvas { display: none; }
+  body.ingame canvas { display: block; }
+
+  /* Lobby */
+  #lobby { position: fixed; inset: 0; background: #14181f; color: #fff; display: flex; flex-direction: column; align-items: center; padding: 24px; box-sizing: border-box; overflow: auto; touch-action: pan-y; }
+  #lobby.hidden { display: none; }
+  #lobby h1 { margin: 8px 0 18px; font-size: 28px; }
+  .row { display: flex; gap: 8px; width: 100%; max-width: 520px; margin-bottom: 10px; }
+  input { flex: 1; min-width: 0; padding: 12px; border-radius: 8px; border: 1px solid #444; background: #222; color: #fff; font-size: 16px; }
+  .action { padding: 12px 16px; border-radius: 8px; border: 0; background: #e67e22; color: #fff; font-weight: 700; font-size: 15px; cursor: pointer; }
+  .action:disabled { background: #555; cursor: default; }
+  #status { color: #f39c12; min-height: 20px; margin-bottom: 8px; }
+  #rooms { width: 100%; max-width: 520px; }
+  .room { display: flex; justify-content: space-between; align-items: center; background: #1f2630; padding: 12px; border-radius: 8px; margin-bottom: 8px; }
+
+  /* Game HUD */
+  #hud, #crosshair, .top { display: none; }
+  body.ingame #hud, body.ingame #crosshair, body.ingame .top { display: block; }
+  #hud { position: fixed; top: 12px; left: 12px; color: #fff; text-shadow: 0 0 4px #000; font-size: 17px; font-weight: 600; pointer-events: none; }
+  #crosshair { position: fixed; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; background: #fff; border-radius: 50%; box-shadow: 0 0 3px #000; pointer-events: none; }
+  #hurt { position: fixed; inset: 0; background: radial-gradient(transparent 55%, rgba(255,0,0,0.6)); opacity: 0; pointer-events: none; transition: opacity 0.3s; }
+  #banner { position: fixed; top: 38%; left: 0; right: 0; text-align: center; color: #fff; font-size: 22px; font-weight: 700; text-shadow: 0 0 6px #000; pointer-events: none; display: none; }
+  #board { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.8); color: #fff; padding: 14px 18px; border-radius: 10px; font-family: ui-monospace, Menlo, monospace; font-size: 15px; white-space: pre; display: none; pointer-events: none; }
+  #feed { position: fixed; top: 56px; right: 12px; color: #fff; text-align: right; font-size: 14px; text-shadow: 0 0 3px #000; pointer-events: none; }
+  .top { position: fixed; top: 10px; padding: 8px 12px; background: rgba(0,0,0,0.4); color: #fff; border: 1px solid rgba(255,255,255,0.4); border-radius: 6px; font-size: 13px; font-family: inherit; }
+  #boardBtn { right: 10px; }
+  #leaveBtn { right: 90px; }
+
+  /* Pause / start overlay */
+  #msg { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; color: #fff; background: rgba(0,0,0,0.55); font-size: 24px; text-align: center; cursor: pointer; padding: 20px; box-sizing: border-box; }
+  #msg.show { display: flex; }
+
+  /* Touch controls */
+  #joyBase { position: fixed; left: 30px; bottom: 30px; width: 130px; height: 130px; border-radius: 50%; background: rgba(255,255,255,0.15); border: 2px solid rgba(255,255,255,0.3); display: none; }
+  #joyKnob { position: absolute; left: 37px; top: 37px; width: 56px; height: 56px; border-radius: 50%; background: rgba(255,255,255,0.4); }
+  .btn { position: fixed; width: 80px; height: 80px; border-radius: 50%; background: rgba(255,255,255,0.2); border: 2px solid rgba(255,255,255,0.4); color: #fff; display: none; align-items: center; justify-content: center; font-weight: 700; }
+  #fireBtn { right: 30px; bottom: 40px; width: 96px; height: 96px; }
+  #reloadBtn { right: 140px; bottom: 50px; }
+  body.touch.ingame #joyBase, body.touch.ingame .btn { display: flex; }
+</style>
+</head>
+<body>
+
+<div id="lobby">
+  <h1>Arena Multiplayer</h1>
+  <div class="row"><input id="name" placeholder="Your name" maxlength="16"></div>
+  <div class="row">
+    <input id="roomName" placeholder="Room name (optional)" maxlength="24">
+    <button id="createBtn" class="action">Create room</button>
+  </div>
+  <div id="status"></div>
+  <div id="rooms"></div>
+</div>
+
+<div id="hud"></div>
+<div id="crosshair"></div>
+<div id="hurt"></div>
+<div id="banner"></div>
+<div id="board"></div>
+<div id="feed"></div>
+<div id="msg"></div>
+<button id="boardBtn" class="top">SCORES</button>
+<button id="leaveBtn" class="top">LEAVE</button>
+<div id="joyBase"><div id="joyKnob"></div></div>
+<div id="reloadBtn" class="btn">R</div>
+<div id="fireBtn" class="btn">FIRE</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+if (isTouch) document.body.classList.add('touch');
+
+const $ = id => document.getElementById(id);
+const nameInput = $('name'), roomNameInput = $('roomName'), roomsEl = $('rooms'), statusEl = $('status');
+const hudEl = $('hud'), hurtEl = $('hurt'), crosshairEl = $('crosshair'), msgEl = $('msg');
+const bannerEl = $('banner'), boardEl = $('board'), feedEl = $('feed');
+const joyBase = $('joyBase'), joyKnob = $('joyKnob'), fireBtn = $('fireBtn'), reloadBtn = $('reloadBtn');
+const boardBtn = $('boardBtn'), leaveBtn = $('leaveBtn');
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const playerName = () => nameInput.value.trim().slice(0, 16) || 'Player';
+const paused = () => msgEl.classList.contains('show');
+
+// ---------- Networking ----------
+let ws = null;
+let myId = null;
+let inGame = false;
+
+function send(obj) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+}
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`);
+  ws.onopen = () => { statusEl.textContent = 'Connected'; send({ t: 'list' }); };
+  ws.onmessage = e => handle(JSON.parse(e.data));
+  ws.onclose = () => {
+    if (inGame) showLobby('Connection lost. Reconnecting...');
+    else statusEl.textContent = 'Disconnected. Reconnecting...';
+    setTimeout(connect, 2000);
+  };
+}
+connect();
+setInterval(() => { if (!inGame) send({ t: 'list' }); }, 2000);
+
+function handle(msg) {
+  switch (msg.t) {
+    case 'hello': myId = msg.pid; break;
+    case 'rooms': renderRooms(msg.rooms); break;
+    case 'joined': myId = msg.pid; enterGame(msg.roomName); break;
+    case 'error': statusEl.textContent = msg.text; break;
+    case 'left': showLobby(''); break;
+    case 'state': onState(msg); break;
+  }
+}
+
+// Send inputs 30 times per second
+setInterval(() => {
+  if (!inGame) return;
+  const a = readInput();
+  send({ t: 'input', fwd: a.fwd, side: a.side, yaw: me.yaw, pitch: me.pitch, firing: a.firing });
+}, 33);
+
+// ---------- Lobby UI ----------
+$('createBtn').onclick = () => {
+  const name = playerName();
+  const roomName = roomNameInput.value.trim() || `${name}'s arena`;
+  send({ t: 'create', name, roomName });
+};
+
+function renderRooms(rooms) {
+  roomsEl.textContent = '';
+  if (!rooms.length) {
+    roomsEl.textContent = 'No rooms yet. Create one!';
+    return;
+  }
+  for (const r of rooms) {
+    const row = document.createElement('div');
+    row.className = 'room';
+    const info = document.createElement('span');
+    info.textContent = `${r.name}  (${r.count}/${r.max})`;
+    const btn = document.createElement('button');
+    btn.className = 'action';
+    const full = r.count >= r.max;
+    btn.textContent = full ? 'Full' : 'Join';
+    btn.disabled = full;
+    btn.onclick = () => send({ t: 'join', roomId: r.id, name: playerName() });
+    row.append(info, btn);
+    roomsEl.appendChild(row);
+  }
+}
+
+function showLobby(text) {
+  inGame = false;
+  document.body.classList.remove('ingame');
+  $('lobby').classList.remove('hidden');
+  msgEl.classList.remove('show');
+  bannerEl.style.display = 'none';
+  boardEl.style.display = 'none';
+  feedEl.textContent = '';
+  clearRemotes();
+  if (document.pointerLockElement) document.exitPointerLock();
+  statusEl.textContent = text || '';
+}
+
+function enterGame(roomName) {
+  inGame = true;
+  Object.keys(keys).forEach(k => keys[k] = false);
+  me.initialized = false;
+  lastHp = 100;
+  myState = null;
+  $('lobby').classList.add('hidden');
+  document.body.classList.add('ingame');
+  statusEl.textContent = '';
+  showMsg(isTouch ? 'Tap to start' : 'Click to start');
+  document.title = roomName;
+}
+
+function leaveGame() {
+  send({ t: 'leave' });
+}
+
+// ---------- Renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87b6d9);
+scene.fog = new THREE.Fog(0x87b6d9, 40, 110);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 200);
+camera.rotation.order = 'YXZ';
+scene.add(camera);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.0));
+const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+sun.position.set(20, 40, 10);
+scene.add(sun);
+
+const gun = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.15, 0.5), new THREE.MeshLambertMaterial({ color: 0x222222 }));
+gun.position.set(0.25, -0.22, -0.5);
+camera.add(gun);
+
+// ---------- Map (keep in sync with server.js) ----------
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshLambertMaterial({ color: 0x7a8c6a }));
+ground.rotation.x = -Math.PI / 2;
+scene.add(ground);
+
+const obstacles = [];
+function addBox(x, z, w, d, h, color) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color }));
+  m.position.set(x, h / 2, z);
+  scene.add(m);
+  obstacles.push({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 });
+}
+addBox(0, -40, 80, 2, 6, 0x665544);
+addBox(0, 40, 80, 2, 6, 0x665544);
+addBox(-40, 0, 2, 80, 6, 0x665544);
+addBox(40, 0, 2, 80, 6, 0x665544);
+[
+  [-10, -10, 4, 4, 2.5], [10, 10, 4, 4, 2.5], [-12, 12, 6, 1, 1.2], [12, -12, 1, 6, 1.2],
+  [0, 0, 3, 3, 3], [-22, 0, 2, 10, 2.5], [22, 0, 2, 10, 2.5], [0, -22, 10, 2, 2.5],
+  [0, 22, 10, 2, 2.5], [-25, -25, 5, 5, 2], [25, 25, 5, 5, 2], [-25, 25, 4, 4, 3], [25, -25, 4, 4, 3]
+].forEach(([x, z, w, d, h]) => addBox(x, z, w, d, h, 0x9a7b5c));
+
+function collides(x, z, r) {
+  return obstacles.some(o => x > o.minX - r && x < o.maxX + r && z > o.minZ - r && z < o.maxZ + r);
+}
+
+// ---------- Local player (predicted; server is authoritative) ----------
+const me = { x: 0, z: 30, yaw: 0, pitch: 0, initialized: false };
+let myState = null;
+let lastHp = 100;
+let serverRoom = { state: 'playing', timeLeft: 0 };
+let serverPlayers = [];
+let boardToggle = false, boardHeld = false;
+
+const keys = {};
+let mouseFire = false, fireHeld = false;
+let mx = 0, mz = 0; // joystick axes
+
+function readInput() {
+  if (!inGame || paused()) return { fwd: 0, side: 0, firing: false };
+  let fwd = mz, side = mx;
+  if (keys.KeyW) fwd += 1;
+  if (keys.KeyS) fwd -= 1;
+  if (keys.KeyA) side -= 1;
+  if (keys.KeyD) side += 1;
+  return { fwd: clamp(fwd, -1, 1), side: clamp(side, -1, 1), firing: mouseFire || fireHeld };
+}
+
+function movePlayer(o, fwd, side, dt) {
+  const len = Math.hypot(fwd, side);
+  if (len > 1) { fwd /= len; side /= len; }
+  const s = Math.sin(o.yaw), c = Math.cos(o.yaw);
+  const speed = 5.5 * dt;
+  const nx = o.x + (-s * fwd + c * side) * speed;
+  if (!collides(nx, o.z, 0.4)) o.x = nx;
+  const nz = o.z + (-c * fwd - s * side) * speed;
+  if (!collides(o.x, nz, 0.4)) o.z = nz;
+  o.x = clamp(o.x, -39, 39);
+  o.z = clamp(o.z, -39, 39);
+}
+
+// ---------- Input events ----------
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.code === 'Tab') { e.preventDefault(); boardHeld = true; return; }
+  keys[e.code] = true;
+  if (e.code === 'KeyR' && inGame) send({ t: 'reload' });
+});
+window.addEventListener('keyup', e => {
+  keys[e.code] = false;
+  if (e.code === 'Tab') boardHeld = false;
+});
+
+document.addEventListener('mousemove', e => {
+  if (!inGame || !document.pointerLockElement) return;
+  me.yaw -= e.movementX * 0.0022;
+  me.pitch = clamp(me.pitch - e.movementY * 0.0022, -1.4, 1.4);
+});
+document.addEventListener('mousedown', e => {
+  if (inGame && document.pointerLockElement && e.button === 0) mouseFire = true;
+});
+document.addEventListener('mouseup', () => mouseFire = false);
+document.addEventListener('pointerlockchange', () => {
+  if (!document.pointerLockElement && inGame) {
+    mouseFire = false;
+    showMsg('Paused. Click to resume.');
+  }
+});
+
+// Touch: left half = move, right half = look
+let joyId = null, joyOx = 0, joyOy = 0;
+let lookId = null, lookX = 0, lookY = 0;
+const JOY_R = 55;
+
+window.addEventListener('touchstart', e => {
+  if (!inGame || paused()) return;
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (t.clientX < window.innerWidth * 0.5 && joyId === null) {
+      joyId = t.identifier; joyOx = t.clientX; joyOy = t.clientY;
+    } else if (lookId === null) {
+      lookId = t.identifier; lookX = t.clientX; lookY = t.clientY;
+    }
+  }
+}, { passive: false });
+
+window.addEventListener('touchmove', e => {
+  if (!inGame || paused()) return;
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyId) {
+      const dx = t.clientX - joyOx, dy = t.clientY - joyOy;
+      const d = Math.hypot(dx, dy);
+      const k = d > JOY_R ? JOY_R / d : 1;
+      const kx = dx * k, ky = dy * k;
+      joyKnob.style.transform = `translate(${kx}px, ${ky}px)`;
+      mx = kx / JOY_R;
+      mz = -ky / JOY_R;
+    } else if (t.identifier === lookId) {
+      me.yaw -= (t.clientX - lookX) * 0.006;
+      me.pitch = clamp(me.pitch - (t.clientY - lookY) * 0.006, -1.4, 1.4);
+      lookX = t.clientX; lookY = t.clientY;
+    }
+  }
+}, { passive: false });
+
+function endTouches(e) {
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyId) {
+      joyId = null; mx = 0; mz = 0;
+      joyKnob.style.transform = '';
+    }
+    if (t.identifier === lookId) lookId = null;
+  }
+}
+window.addEventListener('touchend', endTouches);
+window.addEventListener('touchcancel', endTouches);
+
+function tap(el, fn) {
+  el.addEventListener('touchstart', e => { e.stopPropagation(); e.preventDefault(); fn(); }, { passive: false });
+  el.addEventListener('click', fn);
+}
+fireBtn.addEventListener('touchstart', e => { e.stopPropagation(); e.preventDefault(); fireHeld = true; }, { passive: false });
+fireBtn.addEventListener('touchend', e => { e.stopPropagation(); fireHeld = false; });
+fireBtn.addEventListener('touchcancel', () => fireHeld = false);
+tap(reloadBtn, () => send({ t: 'reload' }));
+tap(boardBtn, () => boardToggle = !boardToggle);
+tap(leaveBtn, leaveGame);
+
+msgEl.addEventListener('click', () => {
+  if (!inGame) return;
+  msgEl.classList.remove('show');
+  if (!isTouch) document.body.requestPointerLock();
+});
+
+function showMsg(text) {
+  msgEl.textContent = text;
+  msgEl.classList.add('show');
+}
+
+// ---------- Remote players ----------
+const PALETTE = [0x3498db, 0x2ecc71, 0x9b59b6, 0xf1c40f, 0x1abc9c, 0xe74c3c, 0x34495e, 0xff7f50];
+const remotes = new Map();
+
+function ensureRemote(p) {
+  let r = remotes.get(p.id);
+  if (r) return r;
+  const hash = [...p.id].reduce((a, c) => a + c.charCodeAt(0), 0);
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.3, 0.45), new THREE.MeshLambertMaterial({ color: PALETTE[hash % PALETTE.length] }));
+  body.position.y = 0.95;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 12, 10), new THREE.MeshLambertMaterial({ color: 0xf1c58a }));
+  head.position.y = 1.8;
+  group.add(body, head);
+  group.position.set(p.x, 0, p.z);
+  scene.add(group);
+  r = { group, tx: p.x, tz: p.z, tyaw: p.yaw };
+  remotes.set(p.id, r);
+  return r;
+}
+
+function clearRemotes() {
+  for (const r of remotes.values()) scene.remove(r.group);
+  remotes.clear();
+}
+
+function tracer(from, to) {
+  const geom = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(...from), new THREE.Vector3(...to)
+  ]);
+  const line = new THREE.Line(geom, new THREE.LineBasicMaterial({ color: 0xffee88 }));
+  scene.add(line);
+  setTimeout(() => { scene.remove(line); geom.dispose(); }, 60);
+}
+
+// ---------- Server state ----------
+function onState(msg) {
+  serverRoom = { state: msg.state, timeLeft: msg.timeLeft };
+  serverPlayers = msg.players;
+  if (!inGame) return;
+
+  const mine = msg.players.find(p => p.id === myId);
+  if (mine) {
+    myState = mine;
+    // Snap to server position on first sync, respawn, or large drift
+    if (!me.initialized || !mine.alive || Math.hypot(mine.x - me.x, mine.z - me.z) > 2) {
+      me.x = mine.x;
+      me.z = mine.z;
+      me.initialized = true;
+    }
+    if (mine.hp < lastHp) flashHurt();
+    lastHp = mine.hp;
+  }
+
+  const seen = new Set();
+  for (const p of msg.players) {
+    if (p.id === myId) continue;
+    seen.add(p.id);
+    const r = ensureRemote(p);
+    r.tx = p.x;
+    r.tz = p.z;
+    r.tyaw = p.yaw + Math.PI;
+    r.group.visible = p.alive;
+  }
+  for (const [id, r] of remotes) {
+    if (!seen.has(id)) { scene.remove(r.group); remotes.delete(id); }
+  }
+
+  for (const ev of msg.events) handleEvent(ev);
+  updateBoard();
+}
+
+function handleEvent(ev) {
+  if (ev.type === 'shot') {
+    tracer(ev.from, ev.to);
+  } else if (ev.type === 'hit') {
+    if (ev.shooter === myId) {
+      crosshairEl.style.background = '#ff3333';
+      setTimeout(() => crosshairEl.style.background = '#fff', 100);
+    }
+  } else if (ev.type === 'kill') {
+    addFeed(`${ev.killerName} → ${ev.victimName}`);
+  }
+}
+
+function addFeed(text) {
+  const d = document.createElement('div');
+  d.textContent = text;
+  feedEl.appendChild(d);
+  setTimeout(() => d.remove(), 4000);
+}
+
+function flashHurt() {
+  hurtEl.style.opacity = 1;
+  setTimeout(() => hurtEl.style.opacity = 0, 150);
+}
+
+function updateBoard() {
+  const rows = [...serverPlayers].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+  const lines = ['PLAYER               K    D'];
+  for (const p of rows) {
+    const label = (p.name + (p.id === myId ? ' (you)' : '')).slice(0, 18).padEnd(18);
+    lines.push(`${label} ${String(p.kills).padStart(4)} ${String(p.deaths).padStart(4)}`);
+  }
+  boardEl.textContent = lines.join('\n');
+}
+
+function updateHud() {
+  if (!myState) { hudEl.textContent = 'Joining...'; return; }
+  const secs = Math.ceil((serverRoom.timeLeft || 0) / 1000);
+  const mm = Math.floor(secs / 60);
+  const ss = String(secs % 60).padStart(2, '0');
+  const reload = myState.reloading ? '  RELOADING' : '';
+  hudEl.textContent = `HP ${myState.hp}   AMMO ${myState.ammo}/${myState.reserve}${reload}   KILLS ${myState.kills}   TIME ${mm}:${ss}`;
+}
+
+function updateBanner() {
+  let text = '';
+  if (serverRoom.state === 'results') {
+    text = `MATCH OVER. Next match in ${Math.ceil(serverRoom.timeLeft / 1000)}s`;
+  } else if (myState && !myState.alive) {
+    text = `Respawning in ${Math.ceil(myState.respawnIn / 1000)}s`;
+  }
+  bannerEl.textContent = text;
+  bannerEl.style.display = text ? 'block' : 'none';
+  const showBoard = boardToggle || boardHeld || serverRoom.state === 'results';
+  boardEl.style.display = showBoard ? 'block' : 'none';
+}
+
+// ---------- Render loop ----------
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+let lastFrame = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min((now - lastFrame) / 1000, 0.05);
+  lastFrame = now;
+  if (!inGame) return;
+
+  const alive = myState && myState.alive;
+  if (me.initialized && alive && !paused()) {
+    const a = readInput();
+    movePlayer(me, a.fwd, a.side, dt);
+  }
+
+  camera.position.set(me.x, 1.6, me.z);
+  camera.rotation.set(me.pitch, me.yaw, 0);
+
+  for (const r of remotes.values()) {
+    r.group.position.x += (r.tx - r.group.position.x) * 0.3;
+    r.group.position.z += (r.tz - r.group.position.z) * 0.3;
+    r.group.rotation.y += (r.tyaw - r.group.rotation.y) * 0.3;
+  }
+
+  updateHud();
+  updateBanner();
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
